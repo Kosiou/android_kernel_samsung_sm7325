@@ -619,16 +619,6 @@ jobs:
           path: ${{ github.workspace }}/kernel/out/build.log
           retention-days: 7
 
-      - name: 上传 .config（始终，用于与 Y 大佬 IKCONFIG 对比排查 CRC）
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: config-resukisu-KSU
-          path: ${{ github.workspace }}/kernel/out/.config
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 7
-
   # ── 配套管理器: 与内核使用同一 BakaSU release ──────────────────
   # 自编管理器的签名不匹配内核；复用该 release 的官方 APK。
   manager:
