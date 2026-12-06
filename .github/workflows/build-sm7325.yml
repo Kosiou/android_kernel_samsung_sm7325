@@ -16,8 +16,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: sm7325-${{ github.workflow }}-${{ github.ref }}
+  group: sm7325-${{ github.workflow }}-${{ github.ref }}-${{ inputs.kernel_ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
 
 env:
   HYBRID_MOUNT_REPO: https://github.com/Hybrid-Mount/meta-hybrid_mount.git
@@ -41,20 +45,29 @@ jobs:
     steps:
       # ── 克隆内核源码 ───────────────────────────────────────────────
       - name: 克隆内核源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: Kosiou/android_kernel_samsung_sm7325
           ref: ${{ inputs.kernel_ref }}
           path: kernel
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 记录源码版本
+        id: source
         working-directory: kernel
+        env:
+          KERNEL_REF: ${{ inputs.kernel_ref }}
         run: |
-          echo "分支/引用: ${{ inputs.kernel_ref }}"
-          echo "提交: $(git rev-parse HEAD)"
+          set -euo pipefail
+          KERNEL_SHA="$(git rev-parse HEAD)"
+          echo "分支/引用: $KERNEL_REF"
+          echo "提交: $KERNEL_SHA"
           echo "摘要: $(git log -1 --format='%h %s')"
+          echo "KERNEL_REF=$KERNEL_REF" >> "$GITHUB_ENV"
+          echo "KERNEL_SHA=$KERNEL_SHA" >> "$GITHUB_ENV"
           echo "ROOT=$GITHUB_WORKSPACE/kernel" >> "$GITHUB_ENV"
+          echo "kernel_sha=$KERNEL_SHA" >> "$GITHUB_OUTPUT"
 
       # ── 系统信息 ──────────────────────────────────────────────────
       - name: 显示系统信息
@@ -67,14 +80,16 @@ jobs:
       # ── 安装编译依赖 ─────────────────────────────────────────────
       - name: 安装编译依赖
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y bison flex libelf-dev libdw-dev dwarves cpio unzip zip \
+          sudo apt-get install -y --no-install-recommends bison flex libelf-dev libdw-dev dwarves cpio unzip zip \
             binutils bc libssl-dev python3 ccache git curl jq lld llvm rsync
 
       # ── GNU Make 4.3（5.4 内核要求 < 4.4）────────────────────────
       # ubuntu-latest (24.04) 自带 4.3, 仅在系统 make >= 4.4 时才编译
       - name: 安装 GNU Make 4.3（仅系统版本过新时）
         run: |
+          set -euo pipefail
           SYSTEM_MAJOR=$(make --version | head -1 | grep -oE '[0-9]+\.[0-9]+')
           NEED_BUILD=false
           if dpkg --compare-versions "$SYSTEM_MAJOR" ge "4.4"; then
@@ -96,28 +111,36 @@ jobs:
           fi
 
       # ── ccache ────────────────────────────────────────────────────
+      - name: 恢复 ccache
+        if: inputs.use_ccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          # 使用源码提交生成唯一键，使本次新增的编译结果能在后续运行中保存。
+          key: sm7325-ccache-v2-${{ runner.os }}-${{ steps.source.outputs.kernel_sha }}-${{ hashFiles('kernel/Makefile', 'kernel/arch/arm64/configs/vendor/gts7fewifi_eur_open_defconfig') }}
+          restore-keys: |
+            sm7325-ccache-v2-${{ runner.os }}-
+
       - name: 配置 ccache
         if: inputs.use_ccache
         run: |
+          set -euo pipefail
           mkdir -p "$CCACHE_DIR"
           ccache --max-size=2G
           ccache --set-config compression=true
+          ccache --set-config compiler_check=content
           echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
-
-      - name: 恢复 ccache
-        if: inputs.use_ccache
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: sm7325-ccache-${{ runner.os }}-${{ hashFiles('kernel/Makefile', 'kernel/arch/arm64/configs/vendor/gts7fewifi_eur_open_defconfig') }}-KSU
-          restore-keys: |
-            sm7325-ccache-${{ runner.os }}-
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE/kernel" >> "$GITHUB_ENV"
+          ccache --zero-stats
+          ccache --show-stats
 
       - name: 恢复工具链缓存
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ env.TOOLCHAIN_BASE }}
-          key: sm7325-toolchains-clang-r416183b-arm-gnu-14.2
+          key: sm7325-toolchains-v2-${{ runner.os }}-clang-r416183b-arm-gnu-14.2
+          restore-keys: |
+            sm7325-toolchains-v2-${{ runner.os }}-
 
       # ── 下载工具链 ────────────────────────────────────────────────
       # 来源: https://github.com/ravindu644/Android-Kernel-Tutorials
@@ -125,6 +148,7 @@ jobs:
       - name: 下载工具链
         id: toolchain
         run: |
+          set -euo pipefail
           # clang 压缩包直接包含 bin/，解压根目录就是 TOOLCHAIN_BASE
           CLANG_DIR="$TOOLCHAIN_BASE"
           GCC_DIR="$TOOLCHAIN_BASE/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu"
@@ -192,10 +216,11 @@ jobs:
       # ── 建立 toolchain 软链接 ────────────────────────────────────
       - name: 建立 toolchain 软链接
         run: |
-          CLANG_DIR="${{ env.CLANG_DIR }}"
-          GCC_DIR="${{ env.GCC_DIR }}"
-          GCC_BIN="${{ env.GCC_BIN }}"
-          GCC_PREFIX="${{ env.GCC_PREFIX }}"
+          set -euo pipefail
+          : "${CLANG_DIR:?CLANG_DIR 未设置}"
+          : "${GCC_DIR:?GCC_DIR 未设置}"
+          : "${GCC_BIN:?GCC_BIN 未设置}"
+          : "${GCC_PREFIX:?GCC_PREFIX 未设置}"
           TOOLCHAIN_BIN="$GITHUB_WORKSPACE/kernel/toolchain/bin"
           mkdir -p "$TOOLCHAIN_BIN"
 
@@ -247,6 +272,7 @@ jobs:
       - name: 集成 KernelSU (BakaSU)
         id: ksu_sha
         run: |
+          set -euo pipefail
           KERNEL_ROOT="$GITHUB_WORKSPACE/kernel"
           DRIVER_DIR="$KERNEL_ROOT/drivers"
 
@@ -288,6 +314,7 @@ jobs:
       # ── 集成 Hybrid Mount VFS ────────────────────────────────────
       - name: 集成 Hybrid Mount VFS
         run: |
+          set -euo pipefail
           KERNEL_ROOT="$GITHUB_WORKSPACE/kernel"
           SOURCE_DIR="$RUNNER_TEMP/meta-hybrid_mount"
           RELEASE_TAG=$(curl --fail --location --silent --show-error --retry 3 \
@@ -363,6 +390,7 @@ jobs:
       # ── 配置内核选项 ─────────────────────────────────────────────
       - name: 配置内核选项
         run: |
+          set -euo pipefail
           KERNEL_ROOT="$GITHUB_WORKSPACE/kernel"
           DEFCONFIG="$KERNEL_ROOT/arch/arm64/configs/vendor/gts7fewifi_eur_open_defconfig"
 
@@ -383,6 +411,7 @@ jobs:
       # 会把 5.4 内核 "Non-GKI device, abort." 拒刷）
       - name: 准备 AnyKernel3
         run: |
+          set -euo pipefail
           KERNEL_ROOT="$GITHUB_WORKSPACE/kernel"
           AK3_DIR="$KERNEL_ROOT/build/AnyKernel3"
           if [ ! -d "$AK3_DIR" ]; then
@@ -398,11 +427,19 @@ jobs:
       # ── 编译内核 ─────────────────────────────────────────────────
       - name: 编译内核
         id: compile
+        env:
+          DEFCONFIG: ${{ env.DEFCONFIG }}
+          DEVICE_CODENAME: ${{ env.DEVICE_CODENAME }}
+          LOCALVERSION_BASE: ${{ env.LOCALVERSION_BASE }}
+          REKERNEL_TAG: ${{ steps.rekernel.outputs.rekernel_tag }}
+          REKERNEL_SHA: ${{ steps.rekernel.outputs.rekernel_sha }}
+          USE_CCACHE: ${{ inputs.use_ccache }}
         run: |
-          set -e
+          set -euo pipefail
           KERNEL_ROOT="$GITHUB_WORKSPACE/kernel"
           TOOLCHAIN_BIN="$KERNEL_ROOT/toolchain/bin"
-          CLANG_DIR="${{ env.CLANG_DIR }}"
+          : "${CLANG_DIR:?CLANG_DIR 未设置}"
+          DTC_EXT="$KERNEL_ROOT/tools/dtc"
 
           export PATH="$TOOLCHAIN_BIN:$CLANG_DIR/bin:$PATH"
           export ARCH=arm64
@@ -425,7 +462,7 @@ jobs:
           # ccache: CC 经 export + make 命令行 DISABLE_WRAPPER=1 CC="$CC"
           # 传入。wrapper 被禁用后不会拦截 warning, KCFLAGS 保留为双保险
           VARIANT="resukisu"
-          if [ "${{ inputs.use_ccache }}" = "true" ] && command -v ccache &>/dev/null; then
+          if [ "$USE_CCACHE" = "true" ] && command -v ccache &>/dev/null; then
             export CC="ccache clang"
             echo "ccache 已启用: CC=$CC"
           else
@@ -436,15 +473,15 @@ jobs:
           rm -rf "$OUT_DIR"
           mkdir -p "$OUT_DIR"
 
-          LOCALVERSION="${{ env.LOCALVERSION_BASE }}"
+          LOCALVERSION="$LOCALVERSION_BASE"
 
           echo "=============================================="
           echo " SM7325 Kernel Build"
           echo "=============================================="
-          echo " Device:    ${{ env.DEVICE_CODENAME }}"
-          echo " Defconfig: ${{ env.DEFCONFIG }}"
+          echo " Device:    $DEVICE_CODENAME"
+          echo " Defconfig: $DEFCONFIG"
           echo " Variant:   $VARIANT (KSU built-in)"
-          echo " Re-Kernel: ${{ steps.rekernel.outputs.rekernel_tag }} (${{ steps.rekernel.outputs.rekernel_sha }})"
+          echo " Re-Kernel: $REKERNEL_TAG ($REKERNEL_SHA)"
           echo " Version:   $LOCALVERSION"
           echo " CC:        $CC"
           echo " CROSS:     $CROSS_COMPILE"
@@ -473,9 +510,11 @@ jobs:
 
           # [1/3] 生成 .config
           echo ""; echo "[1/3] 生成 .config..."
-          make "${MAKE_ARGS[@]}" "${{ env.DEFCONFIG }}" 2>&1 | tee "$OUT_DIR/build.log"
-          # make 在管道里时 set -e 看不到退出码, 用 PIPESTATUS 检查
-          [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::defconfig 生成失败"; exit 1; }
+          set +e
+          make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee "$OUT_DIR/build.log"
+          MAKE_STATUS="${PIPESTATUS[0]}"
+          set -e
+          [ "$MAKE_STATUS" -eq 0 ] || { echo "::error::defconfig 生成失败"; exit 1; }
           grep -q '^CONFIG_HYBRIDMOUNT=y$' "$OUT_DIR/.config" || {
             echo "::error::CONFIG_HYBRIDMOUNT=y missing from generated .config"
             exit 1
@@ -495,8 +534,11 @@ jobs:
 
           # [2/3] 编译
           echo ""; echo "[2/3] 编译内核..."
+          set +e
           make "${MAKE_ARGS[@]}" LOCALVERSION="$LOCALVERSION" 2>&1 | tee -a "$OUT_DIR/build.log"
-          [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::内核编译失败, 见 build.log 末尾:"; tail -80 "$OUT_DIR/build.log"; exit 1; }
+          MAKE_STATUS="${PIPESTATUS[0]}"
+          set -e
+          [ "$MAKE_STATUS" -eq 0 ] || { echo "::error::内核编译失败, 见 build.log 末尾:"; tail -80 "$OUT_DIR/build.log"; exit 1; }
 
           # 验证 Image
           IMAGE="$OUT_DIR/arch/arm64/boot/Image"
@@ -509,7 +551,8 @@ jobs:
           echo ""
           echo "✓ 内核编译成功"
           echo "  大小: $(ls -lh "$IMAGE" | awk '{print $5}')"
-          echo "  版本: $(strings "$IMAGE" | grep 'Linux version' | head -1)"
+          VERSION_LINE="$(strings "$IMAGE" | grep -m1 'Linux version' || true)"
+          echo "  版本: $VERSION_LINE"
 
           # [3/3] 打包 AnyKernel3
           echo ""; echo "[3/3] 打包 AnyKernel3..."
@@ -532,7 +575,7 @@ jobs:
           sed -i "s/^kernel.string=.*/kernel.string=TabS7FE Kernel ${LOCALVERSION}/" "$AK3_DIR/anykernel.sh"
 
           TIMESTAMP=$(date '+%Y%m%d-%H%M%S')
-          ZIP_NAME="TabS7FE_Kernel-${VARIANT}-KSU-ReKernel-${{ steps.rekernel.outputs.rekernel_tag }}-${TIMESTAMP}-GitHub.zip"
+          ZIP_NAME="TabS7FE_Kernel-${VARIANT}-KSU-ReKernel-${REKERNEL_TAG}-${TIMESTAMP}-GitHub.zip"
           (cd "$AK3_DIR" && zip -r9 "$OUT_DIR/$ZIP_NAME" . -x '.git*' '*.gitignore' 'README*' '*placeholder')
           sha256sum "$OUT_DIR/$ZIP_NAME" > "$OUT_DIR/$ZIP_NAME.sha256"
 
@@ -549,22 +592,28 @@ jobs:
 
       # ── 上传产物 ──────────────────────────────────────────────────
       - name: 上传内核 zip
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: kernel-resukisu-KSU-ReKernel-${{ steps.rekernel.outputs.rekernel_tag }}
           path: ${{ steps.compile.outputs.ZIP_PATH }}
+          if-no-files-found: error
           retention-days: 14
 
       - name: 上传校验和
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: checksum-resukisu-KSU
           path: ${{ steps.compile.outputs.ZIP_PATH }}.sha256
+          if-no-files-found: error
           retention-days: 14
+
+      - name: 输出 ccache 统计
+        if: always() && inputs.use_ccache
+        run: ccache --show-stats || true
 
       - name: 上传构建日志（失败时调试用）
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: buildlog-resukisu-KSU
           path: ${{ github.workspace }}/kernel/out/build.log
@@ -572,7 +621,7 @@ jobs:
 
       - name: 上传 .config（始终，用于与 Y 大佬 IKCONFIG 对比排查 CRC）
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: config-resukisu-KSU
           path: ${{ github.workspace }}/kernel/out/.config
@@ -591,19 +640,23 @@ jobs:
 
     steps:
       - name: 下载配套官方 release 管理器
+        env:
+          MANAGER_URL: ${{ needs.build.outputs.ksu_manager_url }}
+          KSU_TAG: ${{ needs.build.outputs.ksu_tag }}
         run: |
-          MANAGER_URL="${{ needs.build.outputs.ksu_manager_url }}"
+          set -euo pipefail
           if [ -z "$MANAGER_URL" ]; then
             echo "::error::matching BakaSU Manager APK URL was not produced"
             exit 1
           fi
           curl --fail --location --silent --show-error --retry 3 -o manager.apk "$MANAGER_URL"
           ls -lh manager.apk
-          cp manager.apk "$GITHUB_WORKSPACE/ReSukiSU-manager-${{ needs.build.outputs.ksu_tag }}.apk"
+          cp manager.apk "$GITHUB_WORKSPACE/ReSukiSU-manager-${KSU_TAG}.apk"
 
       - name: 上传管理器 APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: manager-${{ needs.build.outputs.ksu_tag }}-resukisu-KSU
           path: ReSukiSU-manager-*.apk
+          if-no-files-found: error
           retention-days: 14

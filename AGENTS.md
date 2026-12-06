@@ -7,6 +7,7 @@
 
 ## 工作流程
 
+0. 不涉及内核源码的修改不需要新增分支。
 1. 在 `android_kernel_samsung_sm7325/` 中从当前基线创建功能分支，例如 `feat/<简短名称>`，然后修改内核代码。
 2. 完成功能后，按“提交前检查”执行本地检查，提交简洁的中文 commit，并将分支推送到远端。
 3. 在 GitHub Actions 手动运行 `build-sm7325` 云端工作流，并将 `kernel_ref` 设置为待验证的功能分支、标签或提交 SHA。工作流使用 `vendor/gts7fewifi_eur_open_defconfig` 构建 ARM64 内核，并上传内核镜像、AnyKernel3 ZIP、校验和及配置文件。
