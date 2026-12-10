@@ -4268,7 +4268,30 @@ static bool should_run_aging(struct lruvec *lruvec, unsigned long max_seq, unsig
 	}
 
 	/* try to scrape all its memory if this memcg was deleted */
-	*nr_to_scan = mem_cgroup_online(memcg) ? (total >> sc->priority) : total;
+	*nr_to_scan = total;
+	if (total && mem_cgroup_online(memcg)) {
+		unsigned long min, low;
+
+		mem_cgroup_protection(sc->target_mem_cgroup, memcg, &min, &low);
+		if (min || low) {
+			unsigned long usage = mem_cgroup_size(memcg);
+			unsigned long protection = min;
+
+			if (!sc->memcg_low_reclaim && low > min) {
+				protection = low;
+				sc->memcg_low_skipped = 1;
+			}
+			usage = max(usage, protection);
+			/* A limit above both counts leaves one page after rounding. */
+			if (usage == protection && protection >= total)
+				*nr_to_scan = 1;
+			else
+				*nr_to_scan -= div64_u64((u64)total * protection,
+							 (u64)usage + 1);
+			*nr_to_scan = max(*nr_to_scan, SWAP_CLUSTER_MAX);
+		}
+		*nr_to_scan = min(total, *nr_to_scan >> sc->priority);
+	}
 
 	/*
 	 * The aging tries to be lazy to reduce the overhead, while the eviction
@@ -4908,9 +4931,6 @@ static void lru_gen_force_shrink(struct lruvec *lruvec, struct scan_control *sc,
 	struct lru_gen_struct *lrugen = &lruvec->lrugen;
 	struct blk_plug plug;
 
-	if (can_swap && mem_cgroup_get_nr_swap_pages(sc->target_mem_cgroup) <= 0)
-		return;
-
 	lru_add_drain();
 	for (gen = 0; gen < MAX_NR_GENS; gen++) {
 		for (zone = 0; zone <= sc->reclaim_idx; zone++)
@@ -5050,8 +5070,8 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 		unsigned long nr_to_scan;
 
 		if (!sc->may_swap ||
-		    (current_is_kswapd() && need_memory_boosting() &&
-		     !is_too_low_file()))
+		    (sc->priority && current_is_kswapd() &&
+		     need_memory_boosting() && !is_too_low_file()))
 			swappiness = 0;
 		else
 			swappiness = get_swappiness(lruvec, sc);
