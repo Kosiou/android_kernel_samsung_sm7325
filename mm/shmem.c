@@ -29,6 +29,7 @@
 #include <linux/pagemap.h>
 #include <linux/file.h>
 #include <linux/mm.h>
+#include <linux/mm_inline.h>
 #include <linux/random.h>
 #include <linux/sched/signal.h>
 #include <linux/export.h>
@@ -1609,6 +1610,7 @@ static int shmem_replace_page(struct page **pagep, gfp_t gfp,
 		 */
 		oldpage = newpage;
 	} else {
+		set_swapin_shadow(newpage, take_swapin_shadow(oldpage));
 		mem_cgroup_migrate(oldpage, newpage);
 		lru_cache_add_anon(newpage);
 		*pagep = newpage;
@@ -1706,6 +1708,12 @@ static int shmem_swapin_page(struct inode *inode, pgoff_t index,
 		goto failed;
 
 	mem_cgroup_commit_charge(page, memcg, true, false);
+	if (lru_gen_enabled()) {
+		void *shadow = take_swapin_shadow(page);
+
+		if (shadow)
+			lru_gen_refault(page, shadow);
+	}
 
 	spin_lock_irq(&info->lock);
 	info->swapped--;
