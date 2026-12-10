@@ -443,6 +443,7 @@ int migrate_page_move_mapping(struct address_space *mapping,
 		if (PageSwapCache(page)) {
 			SetPageSwapCache(newpage);
 			set_page_private(newpage, page_private(page));
+			set_swapin_shadow(newpage, take_swapin_shadow(page));
 		}
 	} else {
 		VM_BUG_ON_PAGE(PageSwapCache(page), page);

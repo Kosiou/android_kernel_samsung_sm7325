@@ -1586,6 +1586,7 @@ static int shmem_replace_page(struct page **pagep, gfp_t gfp,
 	__SetPageSwapBacked(newpage);
 	SetPageUptodate(newpage);
 	set_page_private(newpage, entry.val);
+	set_swapin_shadow(newpage, NULL);
 	SetPageSwapCache(newpage);
 
 	/*

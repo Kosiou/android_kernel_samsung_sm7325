@@ -3044,8 +3044,15 @@ static void lru_gen_swap_refault(struct page *page, swp_entry_t entry)
 		void *item;
 		struct address_space *mapping = swap_address_space(entry);
 		pgoff_t index = swp_offset(entry);
+		unsigned long flags;
 
+		xa_lock_irqsave(&mapping->i_pages, flags);
 		item = xa_load(&mapping->i_pages, index);
+		if (xa_is_value(item)) {
+			__xa_erase(&mapping->i_pages, index);
+			mapping->nrexceptional--;
+		}
+		xa_unlock_irqrestore(&mapping->i_pages, flags);
 		if (xa_is_value(item))
 			lru_gen_refault(page, item);
 	}
@@ -3068,6 +3075,7 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 	pte_t pte;
 	int locked;
 	int exclusive = 0;
+	void *shadow = NULL;
 	vm_fault_t ret;
 
 	if (vmf->flags & FAULT_FLAG_SPECULATIVE) {
@@ -3122,7 +3130,6 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 				__SetPageLocked(page);
 				__SetPageSwapBacked(page);
 				set_page_private(page, entry.val);
-				lru_gen_swap_refault(page, entry);
 				lru_cache_add_anon(page);
 				swap_readpage(page, true);
 			}
@@ -3232,6 +3239,10 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 	 * must be called after the swap_free(), or it will never succeed.
 	 */
 
+	/* reuse_swap_page() may remove the cache and clear its token. */
+	if (swapcache)
+		shadow = take_swapin_shadow(swapcache);
+
 	inc_mm_counter_fast(vma->vm_mm, MM_ANONPAGES);
 	dec_mm_counter_fast(vma->vm_mm, MM_SWAPENTS);
 	pte = mk_pte(page, vmf->vma_page_prot);
@@ -3253,9 +3264,15 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 		__page_add_new_anon_rmap(page, vma, vmf->address, false);
 		mem_cgroup_commit_charge(page, memcg, false, false);
 		__lru_cache_add_active_or_unevictable(page, vmf->vma_flags);
+		if (lru_gen_enabled() && shadow)
+			lru_gen_refault(page, shadow);
 	} else {
 		do_page_add_anon_rmap(page, vma, vmf->address, exclusive);
 		mem_cgroup_commit_charge(page, memcg, true, false);
+		if (!swapcache)
+			lru_gen_swap_refault(page, entry);
+		else if (lru_gen_enabled() && shadow)
+			lru_gen_refault(page, shadow);
 		if (!lru_gen_enabled())
 			activate_page(page);
 	}

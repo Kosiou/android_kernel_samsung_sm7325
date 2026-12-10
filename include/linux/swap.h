@@ -32,6 +32,25 @@ struct pagevec;
 				 SWAP_FLAG_DISCARD_PAGES)
 #define SWAP_BATCH 64
 
+static inline void set_swapin_shadow(struct page *page, void *shadow)
+{
+#ifdef CONFIG_LRU_GEN
+	page->swapin_shadow = shadow;
+#endif
+}
+
+static inline void *take_swapin_shadow(struct page *page)
+{
+#ifdef CONFIG_LRU_GEN
+	void *shadow = page->swapin_shadow;
+
+	page->swapin_shadow = NULL;
+	return shadow;
+#else
+	return NULL;
+#endif
+}
+
 static inline int current_is_kswapd(void)
 {
 	return current->flags & PF_KSWAPD;
