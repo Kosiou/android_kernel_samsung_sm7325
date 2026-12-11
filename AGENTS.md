@@ -5,7 +5,7 @@
 - `android_kernel_samsung_sm7325/`：Samsung SM7325（`gts7fewifi`）Android 5.4 内核源码。
 - `android_kernel_samsung_sm7325/.github/workflows/build-sm7325.yml`：GitHub Actions 工作流。构建、配置校验和产物发布相关改动放在这里。
 
-## 工作流程
+## 工作流程（不涉及内核源代码的修改可直接在主线分支上进行）
 
 0. 不涉及内核源码的修改不需要新增分支。
 1. 在 `android_kernel_samsung_sm7325/` 中从当前基线创建功能分支，例如 `feat/<简短名称>`，然后修改内核代码。
