@@ -2156,14 +2156,6 @@ inline void post_alloc_hook(struct page *page, unsigned int order,
 				gfp_t gfp_flags)
 {
 	set_page_private(page, 0);
-#ifdef CONFIG_LRU_GEN
-	{
-		unsigned int i;
-
-		for (i = 0; i < (1U << order); i++)
-			page[i].swapin_shadow = NULL;
-	}
-#endif
 	set_page_refcounted(page);
 
 	arch_alloc_page(page, order);

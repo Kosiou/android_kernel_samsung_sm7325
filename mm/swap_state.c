@@ -22,6 +22,7 @@
 #include <linux/swap_slots.h>
 #include <linux/huge_mm.h>
 #include <linux/mm_inline.h>
+#include <linux/xarray.h>
 
 #include <asm/pgtable.h>
 #include "internal.h"
@@ -41,6 +42,29 @@ static const struct address_space_operations swap_aops = {
 struct address_space *swapper_spaces[MAX_SWAPFILES] __read_mostly;
 static unsigned int nr_swapper_spaces[MAX_SWAPFILES] __read_mostly;
 static bool enable_vma_readahead __read_mostly = true;
+
+#ifdef CONFIG_LRU_GEN
+/* Keep refault state outside struct page to preserve the vendor module ABI. */
+static DEFINE_XARRAY(swapin_shadows);
+
+void set_swapin_shadow(struct page *page, void *shadow)
+{
+	unsigned long index = (unsigned long)page;
+
+	if (!shadow) {
+		xa_erase(&swapin_shadows, index);
+		return;
+	}
+
+	if (xa_is_err(xa_store(&swapin_shadows, index, shadow, GFP_NOWAIT)))
+		return;
+}
+
+void *take_swapin_shadow(struct page *page)
+{
+	return xa_erase(&swapin_shadows, (unsigned long)page);
+}
+#endif
 
 #define SWAP_RA_WIN_SHIFT	(PAGE_SHIFT / 2)
 #define SWAP_RA_HITS_MASK	((1UL << SWAP_RA_WIN_SHIFT) - 1)
