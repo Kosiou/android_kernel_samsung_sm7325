@@ -884,6 +884,7 @@ config OOM_TASK_PRIORITY_ADJ_LIMIT
 config LRU_GEN
 	bool "Multi-Gen LRU"
 	depends on MMU
+	select PAGE_EXTENSION
 	# make sure page->flags has enough spare bits
 	depends on 64BIT || !SPARSEMEM || SPARSEMEM_VMEMMAP
 	help

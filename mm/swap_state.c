@@ -22,7 +22,7 @@
 #include <linux/swap_slots.h>
 #include <linux/huge_mm.h>
 #include <linux/mm_inline.h>
-#include <linux/xarray.h>
+#include <linux/page_ext.h>
 
 #include <asm/pgtable.h>
 #include "internal.h"
@@ -45,24 +45,61 @@ static bool enable_vma_readahead __read_mostly = true;
 
 #ifdef CONFIG_LRU_GEN
 /* Keep refault state outside struct page to preserve the vendor module ABI. */
-static DEFINE_XARRAY(swapin_shadows);
+struct swapin_shadow {
+	void *entry;
+};
+
+static bool need_swapin_shadow(void)
+{
+	return true;
+}
+
+struct page_ext_operations swapin_shadow_ops = {
+	.size = sizeof(struct swapin_shadow),
+	.need = need_swapin_shadow,
+};
+
+static struct swapin_shadow *page_swapin_shadow(struct page *page)
+{
+	struct page_ext *page_ext = lookup_page_ext(page);
+
+	if (!page_ext)
+		return NULL;
+
+	return (void *)page_ext + swapin_shadow_ops.offset;
+}
 
 void set_swapin_shadow(struct page *page, void *shadow)
 {
-	unsigned long index = (unsigned long)page;
+	struct swapin_shadow *swapin_shadow = page_swapin_shadow(page);
 
-	if (!shadow) {
-		xa_erase(&swapin_shadows, index);
-		return;
-	}
-
-	if (xa_is_err(xa_store(&swapin_shadows, index, shadow, GFP_NOWAIT)))
-		return;
+	if (swapin_shadow)
+		WRITE_ONCE(swapin_shadow->entry, shadow);
 }
 
 void *take_swapin_shadow(struct page *page)
 {
-	return xa_erase(&swapin_shadows, (unsigned long)page);
+	struct swapin_shadow *swapin_shadow = page_swapin_shadow(page);
+	void *entry;
+
+	if (!swapin_shadow)
+		return NULL;
+
+	entry = READ_ONCE(swapin_shadow->entry);
+	WRITE_ONCE(swapin_shadow->entry, NULL);
+	return entry;
+}
+
+void clear_swapin_shadow(struct page *page, unsigned int order)
+{
+	unsigned int i;
+
+	for (i = 0; i < (1U << order); i++) {
+		struct swapin_shadow *swapin_shadow = page_swapin_shadow(page + i);
+
+		if (swapin_shadow)
+			WRITE_ONCE(swapin_shadow->entry, NULL);
+	}
 }
 #endif
 

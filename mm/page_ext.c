@@ -9,6 +9,10 @@
 #include <linux/page_owner.h>
 #include <linux/page_idle.h>
 
+#ifdef CONFIG_LRU_GEN
+extern struct page_ext_operations swapin_shadow_ops;
+#endif
+
 /*
  * struct page extension
  *
@@ -64,6 +68,9 @@ static struct page_ext_operations *page_ext_ops[] = {
 #endif
 #if defined(CONFIG_IDLE_PAGE_TRACKING) && !defined(CONFIG_64BIT)
 	&page_idle_ops,
+#endif
+#ifdef CONFIG_LRU_GEN
+	&swapin_shadow_ops,
 #endif
 };
 

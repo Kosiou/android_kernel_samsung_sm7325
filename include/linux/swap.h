@@ -35,6 +35,7 @@ struct pagevec;
 #ifdef CONFIG_LRU_GEN
 void set_swapin_shadow(struct page *page, void *shadow);
 void *take_swapin_shadow(struct page *page);
+void clear_swapin_shadow(struct page *page, unsigned int order);
 #else
 static inline void set_swapin_shadow(struct page *page, void *shadow)
 {
@@ -43,6 +44,10 @@ static inline void set_swapin_shadow(struct page *page, void *shadow)
 static inline void *take_swapin_shadow(struct page *page)
 {
 	return NULL;
+}
+
+static inline void clear_swapin_shadow(struct page *page, unsigned int order)
+{
 }
 #endif
 
