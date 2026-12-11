@@ -419,6 +419,11 @@ extern int swap_writepage(struct page *page, struct writeback_control *wbc);
 extern void end_swap_bio_write(struct bio *bio);
 extern int __swap_writepage(struct page *page, struct writeback_control *wbc,
 	bio_end_io_t end_write_func);
+#ifdef CONFIG_KCOMPRESSD
+#define KCOMPRESS_FIFO_SIZE 256
+extern int vm_kcompressd;
+extern int kcompressd(void *p);
+#endif
 extern int swap_set_page_dirty(struct page *page);
 
 int add_swap_extent(struct swap_info_struct *sis, unsigned long start_page,

@@ -22,6 +22,10 @@
 #include <linux/writeback.h>
 #include <linux/frontswap.h>
 #include <linux/blkdev.h>
+#include <linux/kfifo.h>
+#include <linux/backing-dev.h>
+#include <linux/kthread.h>
+#include <linux/freezer.h>
 #include <linux/psi.h>
 #include <linux/uio.h>
 #include <linux/sched/task.h>
@@ -196,6 +200,142 @@ bad_bmap:
  * We may have stale swap cache pages in memory: notice
  * them here and get rid of the unnecessary final write.
  */
+#ifdef CONFIG_KCOMPRESSD
+int vm_kcompressd = 24;
+
+static inline void count_swpout_vm_event(struct page *page);
+
+static void kcompressd_flush_page(struct page *page)
+{
+	struct writeback_control wbc = {
+		.sync_mode = WB_SYNC_NONE,
+		.nr_to_write = SWAP_CLUSTER_MAX,
+		.range_start = 0,
+		.range_end = LLONG_MAX,
+		.for_reclaim = 1,
+	};
+	bool reclaim;
+
+	if (!trylock_page(page)) {
+		/* Swapoff may hold the lock while waiting for this writeback. */
+		if (PageSwapCache(page))
+			swap_set_page_dirty(page);
+		ClearPageReclaim(page);
+		end_page_writeback(page);
+		goto out;
+	}
+
+	if (!PageSwapCache(page)) {
+		unlock_page(page);
+		ClearPageReclaim(page);
+		end_page_writeback(page);
+		goto out;
+	}
+
+	if (frontswap_store(page) == 0) {
+		unlock_page(page);
+		end_page_writeback(page);
+		goto out;
+	}
+
+	reclaim = PageReclaim(page);
+	end_page_writeback(page);
+	if (reclaim)
+		SetPageReclaim(page);
+	__swap_writepage(page, &wbc, end_swap_bio_write);
+out:
+	put_page(page);
+}
+
+static bool kcompressd_queue_nonempty(pg_data_t *pgdat)
+{
+	unsigned long flags;
+	bool nonempty;
+
+	spin_lock_irqsave(&pgdat->kcompress_fifo_lock, flags);
+	nonempty = pgdat->kcompress_fifo &&
+		   !kfifo_is_empty(pgdat->kcompress_fifo);
+	spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
+
+	return nonempty;
+}
+
+static bool kcompressd_store(struct page *page, struct writeback_control *wbc)
+{
+	pg_data_t *pgdat = NODE_DATA(page_to_nid(page));
+	struct swap_info_struct *sis;
+	unsigned int depth = READ_ONCE(vm_kcompressd);
+	unsigned int ret;
+	unsigned long flags;
+	bool reclaim = PageReclaim(page);
+
+	if (!depth || !current_is_kswapd() || !wbc->for_reclaim ||
+	    wbc->sync_mode != WB_SYNC_NONE || PageTransHuge(page) ||
+	    !PageAnon(page) || !PageSwapCache(page))
+		return false;
+
+	if (!smp_load_acquire(&pgdat->kcompressd) ||
+	    !READ_ONCE(pgdat->kcompress_fifo))
+		return false;
+
+	sis = page_swap_info(page);
+	if (!sis->bdev || (sis->flags & SWP_FS) ||
+	    !bdi_cap_synchronous_io(sis->bdev->bd_queue->backing_dev_info))
+		return false;
+
+	depth = min_t(unsigned int, depth, KCOMPRESS_FIFO_SIZE);
+
+	spin_lock_irqsave(&pgdat->kcompress_fifo_lock, flags);
+	if (kfifo_len(pgdat->kcompress_fifo) >= depth * sizeof(page)) {
+		spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
+		return false;
+	}
+
+	get_page(page);
+	set_page_writeback(page);
+	unlock_page(page);
+	ret = kfifo_in(pgdat->kcompress_fifo, &page, sizeof(page));
+	spin_unlock_irqrestore(&pgdat->kcompress_fifo_lock, flags);
+
+	if (WARN_ON_ONCE(ret != sizeof(page))) {
+		swap_set_page_dirty(page);
+		ClearPageReclaim(page);
+		end_page_writeback(page);
+		put_page(page);
+	}
+
+	wake_up_interruptible(&pgdat->kcompressd_wait);
+
+	return true;
+}
+
+int kcompressd(void *p)
+{
+	pg_data_t *pgdat = p;
+	struct page *page;
+
+	current->flags |= PF_MEMALLOC | PF_SWAPWRITE;
+	set_freezable();
+
+	while (!kthread_should_stop()) {
+		wait_event_freezable(pgdat->kcompressd_wait,
+			kcompressd_queue_nonempty(pgdat) ||
+			kthread_should_stop());
+
+		while (kfifo_out_locked(pgdat->kcompress_fifo, &page,
+					sizeof(page), &pgdat->kcompress_fifo_lock))
+			kcompressd_flush_page(page);
+	}
+
+	while (kfifo_out_locked(pgdat->kcompress_fifo, &page,
+				 sizeof(page), &pgdat->kcompress_fifo_lock))
+		kcompressd_flush_page(page);
+
+	current->flags &= ~(PF_MEMALLOC | PF_SWAPWRITE);
+	return 0;
+}
+#endif
+
 int swap_writepage(struct page *page, struct writeback_control *wbc)
 {
 	int ret = 0;
@@ -204,6 +344,10 @@ int swap_writepage(struct page *page, struct writeback_control *wbc)
 		unlock_page(page);
 		goto out;
 	}
+#ifdef CONFIG_KCOMPRESSD
+	if (kcompressd_store(page, wbc))
+		return 0;
+#endif
 	if (frontswap_store(page) == 0) {
 		set_page_writeback(page);
 		unlock_page(page);

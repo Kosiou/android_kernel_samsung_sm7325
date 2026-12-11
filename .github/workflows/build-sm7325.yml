@@ -401,9 +401,10 @@ jobs:
           # Re-Kernel's official integration script owns these settings.
           grep -q '^CONFIG_REKERNEL=y$' "$DEFCONFIG"
           grep -q '^CONFIG_REKERNEL_NETWORK=n$' "$DEFCONFIG"
+          grep -q '^CONFIG_KCOMPRESSD=y$' "$DEFCONFIG"
 
           echo "── 关键配置 ──"
-          grep -E "CONFIG_USER_NS|CONFIG_KSU|CONFIG_HYBRIDMOUNT|CONFIG_REKERNEL|CONFIG_LRU_GEN|CONFIG_BUILD_ARM64_DT_OVERLAY|CONFIG_LOCALVERSION_AUTO|CONFIG_NAMESPACES|CONFIG_PID_NS|CONFIG_SYSVIPC|CONFIG_POSIX_MQUEUE" "$DEFCONFIG" || true
+          grep -E "CONFIG_USER_NS|CONFIG_KSU|CONFIG_HYBRIDMOUNT|CONFIG_REKERNEL|CONFIG_LRU_GEN|CONFIG_KCOMPRESSD|CONFIG_BUILD_ARM64_DT_OVERLAY|CONFIG_LOCALVERSION_AUTO|CONFIG_NAMESPACES|CONFIG_PID_NS|CONFIG_SYSVIPC|CONFIG_POSIX_MQUEUE" "$DEFCONFIG" || true
 
       # ── 准备 AnyKernel3 ──────────────────────────────────────────
       # 官方 osm0sis 版 + 内嵌 anykernel.sh（取自 Y 大佬可用包:
@@ -531,6 +532,10 @@ jobs:
             echo "::error::CONFIG_REKERNEL=y missing from generated .config"
             exit 1
           }
+          grep -q '^CONFIG_KCOMPRESSD=y$' "$OUT_DIR/.config" || {
+            echo "::error::CONFIG_KCOMPRESSD=y missing from generated .config"
+            exit 1
+          }
 
           # [2/3] 编译
           echo ""; echo "[2/3] 编译内核..."
@@ -588,6 +593,7 @@ jobs:
           echo "=============================================="
 
           echo "ZIP_PATH=$OUT_DIR/$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "CONFIG_PATH=$OUT_DIR/.config" >> "$GITHUB_OUTPUT"
           echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
 
       # ── 上传产物 ──────────────────────────────────────────────────
@@ -604,6 +610,15 @@ jobs:
         with:
           name: checksum-resukisu-KSU
           path: ${{ steps.compile.outputs.ZIP_PATH }}.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 上传生成的内核配置
+        uses: actions/upload-artifact@v7
+        with:
+          name: config-sm7325-KCOMPRESSD
+          path: ${{ steps.compile.outputs.CONFIG_PATH }}
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
 

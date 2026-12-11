@@ -45,6 +45,8 @@
 #include <linux/memcontrol.h>
 #include <linux/delayacct.h>
 #include <linux/sysctl.h>
+#include <linux/kfifo.h>
+#include <linux/slab.h>
 #include <linux/oom.h>
 #include <linux/pagevec.h>
 #include <linux/prefetch.h>
@@ -7435,22 +7437,57 @@ static int kswapd_cpu_online(unsigned int cpu)
 int kswapd_run(int nid)
 {
 	pg_data_t *pgdat = NODE_DATA(nid);
+	struct task_struct *task;
 	int ret = 0;
 
 	if (pgdat->kswapd)
 		return 0;
 
+#ifdef CONFIG_KCOMPRESSD
+	spin_lock_init(&pgdat->kcompress_fifo_lock);
+	pgdat->kcompressd = NULL;
+	pgdat->kcompress_fifo = kzalloc(sizeof(*pgdat->kcompress_fifo), GFP_KERNEL);
+	if (pgdat->kcompress_fifo &&
+	    !kfifo_alloc(pgdat->kcompress_fifo,
+			 KCOMPRESS_FIFO_SIZE * sizeof(struct page *), GFP_KERNEL)) {
+		task = kthread_create_on_node(kcompressd, pgdat, nid,
+					     "kcompressd%d", nid);
+		if (IS_ERR(task)) {
+			pr_err("Failed to start kcompressd on node %d, ret=%ld\n",
+			       nid, PTR_ERR(task));
+			kfifo_free(pgdat->kcompress_fifo);
+			kfree(pgdat->kcompress_fifo);
+			pgdat->kcompress_fifo = NULL;
+		} else {
+			smp_store_release(&pgdat->kcompressd, task);
+			wake_up_process(task);
+		}
+	} else {
+		pr_err("Failed to allocate kcompressd queue for node %d\n", nid);
+		kfree(pgdat->kcompress_fifo);
+		pgdat->kcompress_fifo = NULL;
+	}
+#endif
+
 	pgdat->kswapd = kthread_run(kswapd, pgdat, "kswapd%d:0", nid);
 	if (IS_ERR(pgdat->kswapd)) {
-		/* failure at boot is fatal */
 		BUG_ON(system_state < SYSTEM_RUNNING);
 		pr_err("Failed to start kswapd on node %d\n", nid);
 		ret = PTR_ERR(pgdat->kswapd);
 		pgdat->kswapd = NULL;
+#ifdef CONFIG_KCOMPRESSD
+		if (pgdat->kcompressd) {
+			kthread_stop(pgdat->kcompressd);
+			pgdat->kcompressd = NULL;
+			kfifo_free(pgdat->kcompress_fifo);
+		}
+		kfree(pgdat->kcompress_fifo);
+		pgdat->kcompress_fifo = NULL;
+#endif
 		return ret;
 	}
-	ret = multi_kswapd_run(nid);
 
+	ret = multi_kswapd_run(nid);
 	return ret;
 }
 
@@ -7460,14 +7497,24 @@ int kswapd_run(int nid)
  */
 void kswapd_stop(int nid)
 {
-	struct task_struct *kswapd = NODE_DATA(nid)->kswapd;
+	pg_data_t *pgdat = NODE_DATA(nid);
+	struct task_struct *kswapd = pgdat->kswapd;
 
 	if (kswapd) {
 		kthread_stop(kswapd);
-		NODE_DATA(nid)->kswapd = NULL;
+		pgdat->kswapd = NULL;
 	}
 
 	multi_kswapd_stop(nid);
+#ifdef CONFIG_KCOMPRESSD
+	if (pgdat->kcompressd) {
+		kthread_stop(pgdat->kcompressd);
+		pgdat->kcompressd = NULL;
+		kfifo_free(pgdat->kcompress_fifo);
+		kfree(pgdat->kcompress_fifo);
+		pgdat->kcompress_fifo = NULL;
+	}
+#endif
 }
 
 static int __init kswapd_init(void)

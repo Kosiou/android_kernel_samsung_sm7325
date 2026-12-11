@@ -564,6 +564,14 @@ config MEM_SOFT_DIRTY
 
 	  See Documentation/admin-guide/mm/soft-dirty.rst for more details.
 
+config KCOMPRESSD
+	bool "Asynchronous swap compression for kswapd"
+	depends on SWAP
+	help
+	  Offload anonymous synchronous swap writes from kswapd to a per-node
+	  worker. The vm.kcompressd sysctl controls the queue depth and can be
+	  set to zero to disable offloading at runtime.
+
 config ZSWAP
 	bool "Compressed cache for swap pages (EXPERIMENTAL)"
 	depends on FRONTSWAP && CRYPTO=y
