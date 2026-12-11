@@ -389,26 +389,22 @@ void __init page_ext_init(void)
 
 		start_pfn = node_start_pfn(nid);
 		end_pfn = node_end_pfn(nid);
-		/*
-		 * start_pfn and end_pfn may not be aligned to SECTION and the
-		 * page->flags of out of node pages are not initialized.  So we
-		 * scan [start_pfn, the biggest section's pfn < end_pfn) here.
-		 */
-		for (pfn = start_pfn; pfn < end_pfn;
-			pfn = ALIGN(pfn + 1, PAGES_PER_SECTION)) {
+		for (pfn = start_pfn; pfn < end_pfn; ) {
+			unsigned long section_end = min(end_pfn,
+					ALIGN(pfn + 1, PAGES_PER_SECTION));
+			struct mem_section *section = __pfn_to_section(pfn);
 
-			if (!pfn_valid(pfn))
-				continue;
-			/*
-			 * Nodes's pfns can be overlapping.
-			 * We know some arch can have a nodes layout such as
-			 * -------------pfn-------------->
-			 * N0 | N1 | N2 | N0 | N1 | N2|....
-			 */
-			if (pfn_to_nid(pfn) != nid)
-				continue;
-			if (init_section_page_ext(pfn, nid))
-				goto oom;
+			/* A present section may start with a hole. */
+			if (valid_section(section) && !section->page_ext) {
+				for (; pfn < section_end; pfn++) {
+					if (!pfn_valid(pfn) || pfn_to_nid(pfn) != nid)
+						continue;
+					if (init_section_page_ext(pfn, nid))
+						goto oom;
+					break;
+				}
+			}
+			pfn = section_end;
 			cond_resched();
 		}
 	}
