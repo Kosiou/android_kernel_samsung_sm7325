@@ -48,6 +48,7 @@ struct kstat {
 	struct timespec64 btime;			/* File creation time */
 	u64		blocks;
 	u64		mnt_id;
+	u64		mnt_id_unique;
 };
 
 #endif
