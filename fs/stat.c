@@ -150,6 +150,7 @@ int vfs_statx_fd(unsigned int fd, struct kstat *stat,
 			struct path *path = &f.file->f_path;
 
 			stat->mnt_id = real_mount(path->mnt)->mnt_id;
+			stat->mnt_id_unique = real_mount(path->mnt)->mnt_id_unique;
 			stat->result_mask |= STATX_MNT_ID;
 			if (request_mask & STATX_MNT_ID_UNIQUE)
 				stat->result_mask |= STATX_MNT_ID_UNIQUE;
@@ -204,6 +205,7 @@ retry:
 	error = vfs_getattr(&path, stat, request_mask, flags);
 	if (!error) {
 		stat->mnt_id = real_mount(path.mnt)->mnt_id;
+		stat->mnt_id_unique = real_mount(path.mnt)->mnt_id_unique;
 		stat->result_mask |= STATX_MNT_ID;
 		if (request_mask & STATX_MNT_ID_UNIQUE)
 			stat->result_mask |= STATX_MNT_ID_UNIQUE;
@@ -596,7 +598,8 @@ cp_statx(const struct kstat *stat, struct statx __user *buffer)
 	tmp.stx_rdev_minor = MINOR(stat->rdev);
 	tmp.stx_dev_major = MAJOR(stat->dev);
 	tmp.stx_dev_minor = MINOR(stat->dev);
-	tmp.stx_mnt_id = stat->mnt_id;
+	tmp.stx_mnt_id = (stat->result_mask & STATX_MNT_ID_UNIQUE) ?
+		stat->mnt_id_unique : stat->mnt_id;
 
 	return copy_to_user(buffer, &tmp, sizeof(tmp)) ? -EFAULT : 0;
 }
