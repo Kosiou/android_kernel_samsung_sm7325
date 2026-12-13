@@ -279,8 +279,11 @@ static bool kcompressd_store(struct page *page, struct writeback_control *wbc)
 		return false;
 
 	sis = page_swap_info(page);
-	if (!sis->bdev || (sis->flags & SWP_FS) ||
-	    !bdi_cap_synchronous_io(sis->bdev->bd_queue->backing_dev_info))
+	if (!sis->bdev || (sis->flags & SWP_FS))
+		return false;
+	if (!bdi_cap_synchronous_io(sis->bdev->bd_queue->backing_dev_info) &&
+	    !(sis->bdev->bd_queue->backing_dev_info->capabilities &
+	      BDI_CAP_KCOMPRESSD))
 		return false;
 
 	depth = min_t(unsigned int, depth, KCOMPRESS_FIFO_SIZE);

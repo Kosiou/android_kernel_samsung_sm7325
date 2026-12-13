@@ -145,6 +145,10 @@ int bdi_set_max_ratio(struct backing_dev_info *bdi, unsigned int max_ratio);
 #define BDI_CAP_CGROUP_WRITEBACK 0x00000020
 #define BDI_CAP_SYNCHRONOUS_IO	0x00000040
 #define BDI_CAP_SEC_DEBUG	0x00000080
+#ifdef CONFIG_KCOMPRESSD
+/* Device accepts anonymous swap writes queued by kcompressd. */
+#define BDI_CAP_KCOMPRESSD	0x00000100
+#endif
 
 #define BDI_CAP_NO_ACCT_AND_WRITEBACK \
 	(BDI_CAP_NO_WRITEBACK | BDI_CAP_NO_ACCT_DIRTY | BDI_CAP_NO_ACCT_WB)
